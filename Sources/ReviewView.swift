@@ -52,6 +52,7 @@ struct ReviewView: View {
             keyMonitor = KeyMonitor { event in
                 handleKeyDown(event)
             }
+            focusPicksColumn()
         }
         .onDisappear {
             keyMonitor?.stop()
@@ -189,6 +190,16 @@ struct ReviewView: View {
         }
         rejectCoordinator.onDeleteVirtualCopy = { item in
             appState.removeVirtualCopy(item)
+        }
+    }
+
+    /// The grid isn't in a window yet when `onAppear` fires, so defer to the
+    /// next runloop turn before taking first responder.
+    private func focusPicksColumn() {
+        focusedColumn = .picks
+        DispatchQueue.main.async {
+            guard let collectionView = pickCoordinator.collectionView else { return }
+            collectionView.window?.makeFirstResponder(collectionView)
         }
     }
 
