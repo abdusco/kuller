@@ -67,6 +67,7 @@ hand out the cropped image, at full resolution.
 | `c` | Enter crop mode on the current image |
 | drag corner / edge | Resize the crop area |
 | `⌥` + drag corner / edge | Resize symmetrically around the crop area's center |
+| hold `space` while dragging | Move the crop area without changing its size |
 | drag inside image | Start a new crop area |
 | `⌥+` / `⌥-` | Cycle aspect ratio |
 | `⌥1`-`⌥9`, `⌥0` | Jump to a specific ratio, or Free |

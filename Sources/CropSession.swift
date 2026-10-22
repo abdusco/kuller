@@ -7,6 +7,11 @@ import Combine
 final class CropSession: ObservableObject {
     @Published var rect: NormalizedRect?
     @Published var aspectRatio: CropAspectRatio = .original
+    /// True while Space is held in crop mode. The overlay turns that into a
+    /// move for the current drag — resizing (or drawing a fresh area) stops
+    /// and the rect slides with the pointer at its current size until Space
+    /// is released.
+    @Published var isSpaceHeld = false
     private(set) var imageAspect: CGFloat = 1
     /// The image's fixed on-screen size while cropping: the largest size at
     /// `imageAspect` that fits within `availableSize` inset by
@@ -30,6 +35,7 @@ final class CropSession: ObservableObject {
     /// toolbar claims a different ratio is selected.
     func begin(committedRect: NormalizedRect?, imageAspect: CGFloat, availableSize: CGSize) {
         self.imageAspect = imageAspect
+        self.isSpaceHeld = false
         self.rect = committedRect ?? .fullImage
         self.pinnedImageSize = CropSession.fitted(
             aspect: imageAspect,

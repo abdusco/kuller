@@ -197,7 +197,77 @@ enum CropOverlayTests {
                 count += 1
             }
         }
-        print("Passed \(count) crop bounds, aspect ratio, overshoot, and Option resize cases")
+        // Holding Space mid-draw slides the new crop at a fixed size, and
+        // releasing it resumes drawing from the moved position rather than
+        // snapping back to the pre-move shape.
+        let drawSession = CropSession()
+        drawSession.begin(committedRect: NormalizedRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2),
+                          imageAspect: 1, availableSize: overlay.bounds.size)
+        drawSession.aspectRatio = .free
+        overlay.session = drawSession
+        send(.leftMouseDown, at: CGPoint(x: 0.6, y: 0.6), to: overlay, window: window)
+        send(.leftMouseDragged, at: CGPoint(x: 0.8, y: 0.8), to: overlay, window: window)
+        assertRect(drawSession.rect!, equals: NormalizedRect(x: 0.6, y: 0.6, width: 0.2, height: 0.2),
+                   name: "space draw: initial selection")
+        drawSession.isSpaceHeld = true
+        for (index, point) in [CGPoint(x: 0.7, y: 0.7), CGPoint(x: 0.9, y: 0.9),
+                               CGPoint(x: 1.3, y: 1.3), CGPoint(x: 2, y: 2)].enumerated() {
+            send(.leftMouseDragged, at: point, to: overlay, window: window)
+            let result = drawSession.rect!
+            precondition(abs(result.width - 0.2) < 1e-9 && abs(result.height - 0.2) < 1e-9,
+                         "Space drag \(index) changed the crop size: \(result)")
+        }
+        assertRect(drawSession.rect!, equals: NormalizedRect(x: 0.8, y: 0.8, width: 0.2, height: 0.2),
+                   name: "space draw: clamped at the image edge")
+        drawSession.isSpaceHeld = false
+        send(.leftMouseDragged, at: CGPoint(x: 0.7, y: 0.7), to: overlay, window: window)
+        assertRect(drawSession.rect!, equals: NormalizedRect(x: 0.7, y: 0.7, width: 0.1, height: 0.1),
+                   name: "space draw: resize resumes from the moved anchor")
+        send(.leftMouseUp, at: CGPoint(x: 0.7, y: 0.7), to: overlay, window: window)
+
+        // The same translation applies to a handle drag: the opposite corner
+        // is what the rect resizes around, so it has to move with the rect.
+        let resizeSession = CropSession()
+        resizeSession.begin(committedRect: NormalizedRect(x: 0.2, y: 0.2, width: 0.4, height: 0.4),
+                            imageAspect: 1, availableSize: overlay.bounds.size)
+        resizeSession.aspectRatio = .free
+        overlay.session = resizeSession
+        send(.leftMouseDown, at: CGPoint(x: 0.2, y: 0.6), to: overlay, window: window)
+        send(.leftMouseDragged, at: CGPoint(x: 0.4, y: 0.8), to: overlay, window: window)
+        assertRect(resizeSession.rect!, equals: NormalizedRect(x: 0.4, y: 0.2, width: 0.2, height: 0.6),
+                   name: "space resize: initial drag")
+        resizeSession.isSpaceHeld = true
+        send(.leftMouseDragged, at: CGPoint(x: 0.5, y: 0.7), to: overlay, window: window)
+        assertRect(resizeSession.rect!, equals: NormalizedRect(x: 0.5, y: 0.1, width: 0.2, height: 0.6),
+                   name: "space resize: moved without resizing")
+        resizeSession.isSpaceHeld = false
+        send(.leftMouseDragged, at: CGPoint(x: 0.8, y: 0.9), to: overlay, window: window)
+        assertRect(resizeSession.rect!, equals: NormalizedRect(x: 0.7, y: 0.1, width: 0.1, height: 0.8),
+                   name: "space resize: resize resumes around the moved corner")
+        send(.leftMouseUp, at: CGPoint(x: 0.8, y: 0.9), to: overlay, window: window)
+
+        print("Passed \(count) crop bounds, aspect ratio, overshoot, Option resize, and Space-move cases")
+    }
+
+    private static func send(_ type: NSEvent.EventType, at point: CGPoint, to overlay: CropOverlayNSView,
+                             window: NSWindow, modifiers: NSEvent.ModifierFlags = []) {
+        let imageRect = cropImageRect(pinnedSize: overlay.session!.pinnedImageSize, in: overlay.bounds)
+        let viewPoint = CGPoint(x: imageRect.minX + point.x * imageRect.width,
+                                y: imageRect.minY + point.y * imageRect.height)
+        let event = NSEvent.mouseEvent(with: type, location: overlay.convert(viewPoint, to: nil),
+                                      modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
+                                      context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        switch type {
+        case .leftMouseDown: overlay.mouseDown(with: event)
+        case .leftMouseDragged: overlay.mouseDragged(with: event)
+        default: overlay.mouseUp(with: event)
+        }
+    }
+
+    private static func assertRect(_ rect: NormalizedRect, equals expected: NormalizedRect, name: String) {
+        precondition(abs(rect.x - expected.x) < 1e-9 && abs(rect.y - expected.y) < 1e-9
+                     && abs(rect.width - expected.width) < 1e-9 && abs(rect.height - expected.height) < 1e-9,
+                     "\(name): expected \(expected), got \(rect)")
     }
 
     private static func drag(_ overlay: CropOverlayNSView, from start: CGPoint, to end: CGPoint, window: NSWindow,

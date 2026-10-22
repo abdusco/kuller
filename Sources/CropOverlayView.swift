@@ -41,6 +41,9 @@ final class CropOverlayNSView: NSView {
     private enum Edge: CaseIterable { case top, bottom, left, right }
 
     private var dragMode: DragMode?
+    /// Previous pointer position, used to translate the crop while Space is
+    /// held. Only meaningful between mouseDown and mouseUp.
+    private var lastDragPoint: CGPoint?
     private let handleSize: CGFloat = 12
 
     override init(frame frameRect: NSRect) {
@@ -114,6 +117,7 @@ final class CropOverlayNSView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         let imageRect = cropImageRect(pinnedSize: session.pinnedImageSize, in: bounds)
         let cropRectInView = viewRect(for: rect, in: imageRect)
+        lastDragPoint = point
 
         for corner in Corner.allCases {
             let center = handleCenter(for: corner, in: cropRectInView)
@@ -160,6 +164,16 @@ final class CropOverlayNSView: NSView {
         let dragNormalized = CGPoint(x: (point.x - imageRect.minX) / imageRect.width,
                                      y: (point.y - imageRect.minY) / imageRect.height)
         let ratio = session.normalizedTargetRatio
+
+        // Space turns any resize — including drawing a fresh area — into a
+        // move: the rect keeps its size and slides with the pointer until
+        // Space is released, then resizing resumes from the moved rect.
+        if session.isSpaceHeld, let lastDragPoint,
+           translateForSpace(dragMode, to: point, from: lastDragPoint, in: imageRect) {
+            self.lastDragPoint = point
+            needsDisplay = true
+            return
+        }
 
         switch dragMode {
         case .draw(let anchor):
@@ -209,11 +223,57 @@ final class CropOverlayNSView: NSView {
                 session.rect = resized(startRect, edge: edge, to: dragNormalized, ratio: ratio)
             }
         }
+        lastDragPoint = point
         needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
         dragMode = nil
+        lastDragPoint = nil
+    }
+
+    /// Slides the current rect by the pointer's movement since the previous
+    /// drag event, preserving its size, and moves the drag's anchors by the
+    /// same clamped amount. Without the anchor rebase, releasing Space would
+    /// resize the rect back toward its pre-move shape (and jump).
+    private func translateForSpace(_ mode: DragMode, to point: CGPoint, from lastPoint: CGPoint,
+                                   in imageRect: CGRect) -> Bool {
+        guard let session, let current = session.rect,
+              imageRect.width > 0, imageRect.height > 0 else { return false }
+
+        var moved = current
+        moved.x = min(max(current.x + (point.x - lastPoint.x) / imageRect.width, 0), 1 - current.width)
+        moved.y = min(max(current.y + (point.y - lastPoint.y) / imageRect.height, 0), 1 - current.height)
+        session.rect = moved
+
+        // Clamping at the image edge means the applied delta can be smaller
+        // than the pointer's; anchors must follow the rect, not the pointer.
+        let applied = CGPoint(x: moved.x - current.x, y: moved.y - current.y)
+        let appliedInView = CGPoint(x: applied.x * imageRect.width, y: applied.y * imageRect.height)
+
+        switch mode {
+        case .draw(let anchor):
+            dragMode = .draw(anchor: CGPoint(x: anchor.x + appliedInView.x,
+                                             y: anchor.y + appliedInView.y))
+        case .resizeCorner(let corner, let opposite, let startRect):
+            dragMode = .resizeCorner(
+                corner: corner,
+                opposite: CGPoint(x: opposite.x + appliedInView.x, y: opposite.y + appliedInView.y),
+                startRect: NormalizedRect(x: startRect.x + applied.x, y: startRect.y + applied.y,
+                                          width: startRect.width, height: startRect.height)
+            )
+        case .resizeEdge(let edge, let startRect, let startPoint):
+            dragMode = .resizeEdge(
+                edge: edge,
+                startRect: NormalizedRect(x: startRect.x + applied.x, y: startRect.y + applied.y,
+                                          width: startRect.width, height: startRect.height),
+                startPoint: CGPoint(x: startPoint.x + appliedInView.x,
+                                    y: startPoint.y + appliedInView.y)
+            )
+        case .move:
+            break
+        }
+        return true
     }
 
     /// Mirror the dragged handle around the original center. Stop at the

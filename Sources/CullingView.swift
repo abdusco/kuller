@@ -8,6 +8,7 @@ struct CullingView: View {
     @State private var keyMonitor: KeyMonitor?
     @State private var imageProperties: ImageProperties?
     @State private var propertiesFlashID = UUID()
+    private static let spaceKeyCode: UInt16 = 49
 
     var body: some View {
         ZStack {
@@ -56,9 +57,14 @@ struct CullingView: View {
             dismissImageProperties()
         }
         .onAppear {
-            keyMonitor = KeyMonitor { [appState] event in
-                handleKeyDown(event, appState: appState)
-            }
+            keyMonitor = KeyMonitor(
+                handler: { [appState] event in
+                    handleKeyDown(event, appState: appState)
+                },
+                keyUpHandler: { [appState] event in
+                    handleKeyUp(event, appState: appState)
+                }
+            )
         }
         .onDisappear {
             dismissImageProperties()
@@ -108,7 +114,7 @@ struct CullingView: View {
     /// toolbar — doesn't intercept clicks/drags either, same reasoning as
     /// `cropToolbar`.
     private var cropHint: some View {
-        Text("\(preferences.hint(.nextRatio)) / \(preferences.hint(.previousRatio)) ratio  ·  \(preferences.hint(.confirmCrop)) confirm  ·  \(preferences.hint(.cancelCrop)) cancel")
+        Text("\(preferences.hint(.nextRatio)) / \(preferences.hint(.previousRatio)) ratio  ·  hold Space to move  ·  \(preferences.hint(.confirmCrop)) confirm  ·  \(preferences.hint(.cancelCrop)) cancel")
             .font(.caption)
             .foregroundStyle(.white.opacity(0.7))
             .padding(.bottom, 16)
@@ -146,6 +152,7 @@ struct CullingView: View {
     }
 
     private func finishCropMode() {
+        cropSession.isSpaceHeld = false
         // Restore the window while the image is still pinned to its crop
         // size. Releasing the pin first lets it fill the screen-sized window
         // before the deferred isCropping subscriber restores the frame.
@@ -212,6 +219,13 @@ struct CullingView: View {
             return false
         }
 
+        // Space isn't a modifier, so it needs its own held state for the
+        // overlay's move gesture. Reserve it in crop mode rather than letting
+        // a user-assigned crop shortcut share the key.
+        if event.keyCode == Self.spaceKeyCode {
+            cropSession.isSpaceHeld = true
+            return true
+        }
         if preferences.matches(.confirmCrop, event) {
             commitCrop()
             return true
@@ -241,5 +255,14 @@ struct CullingView: View {
             }
         }
         return true
+    }
+
+    /// Mirrors the Space key-down that arms the crop overlay's move gesture.
+    /// Clears the flag even outside crop mode, so a key-up arriving just
+    /// after commit/cancel can't leave it stuck on.
+    private func handleKeyUp(_ event: NSEvent, appState: AppState) -> Bool {
+        guard event.keyCode == Self.spaceKeyCode else { return false }
+        cropSession.isSpaceHeld = false
+        return appState.isCropping
     }
 }
