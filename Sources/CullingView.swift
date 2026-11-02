@@ -238,6 +238,12 @@ struct CullingView: View {
             cancelCrop()
             return true
         }
+        if preferences.matches(.crop, event) {
+            if !event.isARepeat {
+                cancelCrop()
+            }
+            return true
+        }
         if preferences.matches(.nextRatio, event) {
             cropSession.cycleAspectRatio(forward: true, presets: preferences.cropPresets)
             return true

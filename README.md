@@ -64,7 +64,7 @@ hand out the cropped image, at full resolution.
 
 | | |
 | --- | --- |
-| `c` | Enter crop mode on the current image |
+| `c` | Toggle crop mode; leaving discards unconfirmed changes |
 | drag corner / edge | Resize the crop area |
 | `⌥` + drag corner / edge | Resize symmetrically around the crop area's center |
 | hold `space` while dragging | Move the crop area without changing its size |
