@@ -35,12 +35,16 @@ struct CullingView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if let imageProperties {
-                ImagePropertiesView(properties: imageProperties)
-                    .transition(.opacity)
+            ZStack {
+                if let imageProperties {
+                    ImagePropertiesView(properties: imageProperties)
+                        .transition(.opacity)
+                }
             }
+            // Keep the popup fade out of the image's layout transaction:
+            // navigation can dismiss it and resize the canvas together.
+            .animation(.easeInOut(duration: 0.15), value: imageProperties != nil)
         }
-        .animation(.easeInOut(duration: 0.15), value: imageProperties != nil)
         .task(id: propertiesFlashID) {
             guard imageProperties != nil else { return }
             do {
