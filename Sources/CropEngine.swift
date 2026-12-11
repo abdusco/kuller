@@ -152,7 +152,13 @@ final class CropOverlayNSView: NSView {
         }
     }
 
-    override func mouseMoved(with e: NSEvent) { updateCursor(at: convert(e.locationInWindow, from: nil)) }
+    override func mouseMoved(with e: NSEvent) {
+        if let content = window?.contentView,
+           content.hitTest(content.superview?.convert(e.locationInWindow, from: nil) ?? e.locationInWindow) !== self {
+            NSCursor.arrow.set(); return
+        }
+        updateCursor(at: convert(e.locationInWindow, from: nil))
+    }
 
     private func updateCursor(at p: CGPoint) {
         guard let session, let rect = session.rect else { return }

@@ -72,29 +72,29 @@ struct CullingView: View {
     }
 
     private var cropToolbar: some View {
-        HStack {
-            Spacer()
-            HStack(spacing: 10) {
-                Menu {
-                    ForEach(prefs.cropPresets, id: \.self) { r in
-                        Button { cropSession.setAspectRatio(r) } label: {
-                            if r == cropSession.aspectRatio { Label(r.label, systemImage: "checkmark") } else { Text(r.label) }
-                        }
+        HStack(spacing: 10) {
+            Menu {
+                ForEach(prefs.cropPresets, id: \.self) { r in
+                    Button { cropSession.setAspectRatio(r) } label: {
+                        if r == cropSession.aspectRatio { Label(r.label, systemImage: "checkmark") } else { Text(r.label) }
                     }
-                } label: {
-                    Label(cropSession.aspectRatio.label, systemImage: "aspectratio").font(.system(size: 12, weight: .medium)).foregroundStyle(.white)
-                }.menuStyle(.borderlessButton).fixedSize()
-                Rectangle().fill(.white.opacity(0.18)).frame(width: 1, height: 14)
-                Button("Cancel") { finishCrop() }.buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.75))
-                Button("Crop") { commitCrop() }.buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                }
+            } label: {
+                Label(cropSession.aspectRatio.label, systemImage: "aspectratio").font(.system(size: 12, weight: .medium)).foregroundStyle(.white)
+            }.menuStyle(.borderlessButton).fixedSize()
+            Rectangle().fill(.white.opacity(0.18)).frame(width: 1, height: 14)
+            Button("Cancel") { finishCrop() }.buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.75))
+            Button { commitCrop() } label: {
+                Text("Crop").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
                     .padding(.horizontal, 10).padding(.vertical, 4).background(Color.accentColor, in: Capsule())
-            }
-            .padding(.horizontal, 14).padding(.vertical, 7)
-            .background(.ultraThinMaterial.opacity(0.92), in: Capsule()).background(Color.black.opacity(0.55), in: Capsule())
-            .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.75))
-            .shadow(color: .black.opacity(0.35), radius: 12, y: 4).allowsHitTesting(true)
-            Spacer()
-        }.padding(.top, 14).allowsHitTesting(false)
+            }.buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 7)
+        .background(.ultraThinMaterial.opacity(0.92), in: Capsule()).background(Color.black.opacity(0.55), in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.75))
+        .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+        .fixedSize()
+        .padding(.top, 14)
     }
 
     private var cropHint: some View {
