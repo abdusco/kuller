@@ -36,14 +36,16 @@ final class CropSession: ObservableObject {
     }
 
     func cycleAspectRatio(forward: Bool, presets: [CropAspectRatio] = CropAspectRatio.allCases) {
+        let fixed = presets.filter { $0 != .free }
         if aspectRatio == .free, let cur = rect, cur.height > 0, pinnedImageSize.height > 0 {
             let real = (cur.width * pinnedImageSize.width) / (cur.height * pinnedImageSize.height)
-            let nearest = presets.filter { $0 != .free }.min {
+            let nearest = fixed.min {
                 abs(($0.widthToHeight(imageAspect: imageAspect) ?? 0) - real) < abs(($1.widthToHeight(imageAspect: imageAspect) ?? 0) - real)
             } ?? .original
             setAspectRatio(nearest); return
         }
-        setAspectRatio(aspectRatio.cycled(forward: forward, cases: presets))
+        let next = aspectRatio.cycled(forward: forward, cases: fixed)
+        if next != aspectRatio { setAspectRatio(next) }
     }
 }
 

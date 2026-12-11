@@ -17,6 +17,8 @@ enum AppPreferencesTests {
         precondition(preferences.digitPresets.first == custom)
         precondition(custom.widthToHeight(imageAspect: 2) == 1.4)
         precondition(custom.cycled(forward: true, cases: preferences.cropPresets) == .original)
+        precondition(custom.cycled(forward: false, cases: preferences.cropPresets) == custom)
+        precondition(preferences.cropPresets.last!.cycled(forward: true, cases: preferences.cropPresets) == preferences.cropPresets.last!)
 
         let cases: [(String, KeyShortcut, ShortcutAction, Bool)] = [
             ("new binding", KeyShortcut(3, "F"), .pick, true),

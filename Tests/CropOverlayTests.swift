@@ -246,6 +246,22 @@ enum CropOverlayTests {
                    name: "space resize: resize resumes around the moved corner")
         send(.leftMouseUp, at: CGPoint(x: 0.8, y: 0.9), to: overlay, window: window)
 
+        // Cycling presets skips Free and clamps at both ends rather than
+        // alternating between Original and Free or wrapping around.
+        let cycleSession = CropSession()
+        cycleSession.begin(committedRect: nil, imageAspect: 1.5, availableSize: overlay.bounds.size)
+        precondition(cycleSession.aspectRatio == .original)
+        cycleSession.cycleAspectRatio(forward: false)
+        precondition(cycleSession.aspectRatio == .original, "Backward from Original should stay at Original")
+        var visited: [CropAspectRatio] = [cycleSession.aspectRatio]
+        for _ in 0..<(CropAspectRatio.allCases.count + 5) {
+            cycleSession.cycleAspectRatio(forward: true)
+            if visited.last != cycleSession.aspectRatio { visited.append(cycleSession.aspectRatio) }
+        }
+        let expected = CropAspectRatio.allCases.filter { $0 != .free }
+        precondition(visited == expected, "Forward cycling mismatch: \(visited)")
+        precondition(cycleSession.aspectRatio == expected.last, "Forward cycling should stop at the last preset")
+
         print("Passed \(count) crop bounds, aspect ratio, overshoot, Option resize, and Space-move cases")
     }
 

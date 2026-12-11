@@ -80,8 +80,9 @@ struct CropAspectRatio: Hashable, Codable, CaseIterable {
     }
     func widthToHeight(imageAspect: CGFloat) -> CGFloat? { self == .original ? imageAspect : ratio.map { CGFloat($0) } }
     func cycled(forward: Bool, cases: [CropAspectRatio] = allCases) -> CropAspectRatio {
+        guard !cases.isEmpty else { return self }
         guard let i = cases.firstIndex(of: self) else { return cases.first ?? .original }
-        return cases[(i + (forward ? 1 : cases.count - 1)) % cases.count]
+        return cases[forward ? min(i + 1, cases.count - 1) : max(i - 1, 0)]
     }
 }
 
