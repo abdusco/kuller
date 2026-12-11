@@ -136,7 +136,13 @@ struct CullingView: View {
         if prefs.matches(.previous, e) { appState.goToPrevious(); return true }
         if prefs.matches(.next, e) { appState.goToNext(); return true }
         guard let cur = appState.currentItem else { return false }
-        if prefs.matches(.info, e) { props = ImageProperties(item: cur, cropRect: appState.cropRects[cur.id]); propsID = UUID(); return true }
+        if prefs.matches(.info, e) {
+            if !e.isARepeat {
+                if props != nil { dismissProps() }
+                else { props = ImageProperties(item: cur, cropRect: appState.cropRects[cur.id]); propsID = UUID() }
+            }
+            return true
+        }
         if prefs.matches(.pick, e) { appState.decide(cur, .pick); return true }
         if prefs.matches(.reject, e) { appState.decide(cur, .reject); return true }
         return false
