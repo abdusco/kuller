@@ -7,170 +7,110 @@ enum ShortcutAction: String, CaseIterable, Codable {
     case confirmCrop, cancelCrop, nextRatio, previousRatio, freeRatio
     case ratio1, ratio2, ratio3, ratio4, ratio5, ratio6, ratio7, ratio8, ratio9
 
-    var title: String {
-        switch self {
-        case .pick: return "Pick / move to Picks"
-        case .reject: return "Reject / move to Rejects"
-        case .next: return "Next image"
-        case .previous: return "Previous image"
-        case .crop: return "Start crop"
-        case .info: return "Image information"
-        case .submit: return "Finish culling"
-        case .openImage: return "Open selected image"
-        case .preview: return "Quick Look"
-        case .copy: return "Copy selected files"
-        case .selectAll: return "Select all"
-        case .confirmCrop: return "Confirm crop"
-        case .cancelCrop: return "Cancel crop"
-        case .nextRatio: return "Next crop preset"
-        case .previousRatio: return "Previous crop preset"
-        case .freeRatio: return "Free crop"
-        default: return "Crop preset \(presetIndex! + 1)"
-        }
-    }
-
-    var contexts: Set<String> {
-        switch self {
-        case .pick, .reject: return ["Culling", "Review"]
-        case .next, .previous, .crop, .info, .submit: return ["Culling"]
-        case .openImage, .preview, .copy, .selectAll: return ["Review"]
-        default: return ["Crop"]
-        }
-    }
-
-    var presetIndex: Int? {
-        [.ratio1, .ratio2, .ratio3, .ratio4, .ratio5, .ratio6, .ratio7, .ratio8, .ratio9]
-            .firstIndex(of: self)
-    }
-
+    static let ratioActions: [ShortcutAction] = [.ratio1, .ratio2, .ratio3, .ratio4, .ratio5, .ratio6, .ratio7, .ratio8, .ratio9]
+    private static let ratioKeys: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
+    var presetIndex: Int? { Self.ratioActions.firstIndex(of: self) }
+    var title: String { Self.meta[self]?.0 ?? "Crop preset \(presetIndex! + 1)" }
+    var contexts: Set<String> { Self.meta[self]?.1 ?? ["Crop"] }
     var defaults: [KeyShortcut] {
-        switch self {
-        case .pick: return [.init(35, "P")]
-        case .reject: return [.init(7, "X")]
-        case .next: return [.init(38, "J"), .init(124, "→")]
-        case .previous: return [.init(40, "K"), .init(123, "←")]
-        case .crop: return [.init(8, "C")]
-        case .info: return [.init(34, "I")]
-        case .submit: return [.init(36, "↩", .command)]
-        case .openImage: return [.init(36, "↩"), .init(76, "⌤")]
-        case .preview: return [.init(49, "Space")]
-        case .copy: return [.init(8, "C", .command)]
-        case .selectAll: return [.init(0, "A", .command)]
-        case .confirmCrop: return [.init(36, "↩"), .init(76, "⌤")]
-        case .cancelCrop: return [.init(53, "Esc")]
-        case .nextRatio: return [.init(24, "+", .option)]
-        case .previousRatio: return [.init(27, "−", .option)]
-        case .freeRatio: return [.init(29, "0", .option)]
-        default:
-            let keys: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
-            let index = presetIndex!
-            return [.init(keys[index], "\(index + 1)", .option)]
-        }
+        Self.meta[self]?.2 ?? { let i = presetIndex!; return [.init(Self.ratioKeys[i], "\(i + 1)", .option)] }()
     }
+
+    private static let meta: [ShortcutAction: (String, Set<String>, [KeyShortcut])] = [
+        .pick: ("Pick / move to Picks", ["Culling", "Review"], [.init(35, "P")]),
+        .reject: ("Reject / move to Rejects", ["Culling", "Review"], [.init(7, "X")]),
+        .next: ("Next image", ["Culling"], [.init(38, "J"), .init(124, "→")]),
+        .previous: ("Previous image", ["Culling"], [.init(40, "K"), .init(123, "←")]),
+        .crop: ("Start crop", ["Culling"], [.init(8, "C")]),
+        .info: ("Image information", ["Culling"], [.init(34, "I")]),
+        .submit: ("Finish culling", ["Culling"], [.init(36, "↩", .command)]),
+        .openImage: ("Open selected image", ["Review"], [.init(36, "↩"), .init(76, "⌤")]),
+        .preview: ("Quick Look", ["Review"], [.init(49, "Space")]),
+        .copy: ("Copy selected files", ["Review"], [.init(8, "C", .command)]),
+        .selectAll: ("Select all", ["Review"], [.init(0, "A", .command)]),
+        .confirmCrop: ("Confirm crop", ["Crop"], [.init(36, "↩"), .init(76, "⌤")]),
+        .cancelCrop: ("Cancel crop", ["Crop"], [.init(53, "Esc")]),
+        .nextRatio: ("Next crop preset", ["Crop"], [.init(24, "+", .option)]),
+        .previousRatio: ("Previous crop preset", ["Crop"], [.init(27, "−", .option)]),
+        .freeRatio: ("Free crop", ["Crop"], [.init(29, "0", .option)]),
+    ]
 }
 
 struct KeyShortcut: Codable, Equatable {
     let keyCode: UInt16
     let key: String
     let modifiers: UInt
-
     static let modifierMask: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+    private static let names: [UInt16: String] = [
+        36: "↩", 76: "⌤", 53: "Esc", 49: "Space", 123: "←", 124: "→", 125: "↓", 126: "↑", 51: "⌫", 117: "⌦", 48: "Tab",
+    ]
 
     init(_ keyCode: UInt16, _ key: String, _ flags: NSEvent.ModifierFlags = []) {
-        self.keyCode = keyCode
-        self.key = key
-        modifiers = flags.intersection(Self.modifierMask).rawValue
+        self.keyCode = keyCode; self.key = key; modifiers = flags.intersection(Self.modifierMask).rawValue
     }
-
     init(event: NSEvent) {
-        let names: [UInt16: String] = [36: "↩", 76: "⌤", 53: "Esc", 49: "Space",
-                                     123: "←", 124: "→", 125: "↓", 126: "↑",
-                                     51: "⌫", 117: "⌦", 48: "Tab"]
-        self.init(event.keyCode, names[event.keyCode] ?? event.charactersIgnoringModifiers?.uppercased() ?? "Key \(event.keyCode)",
-                  event.modifierFlags)
+        self.init(event.keyCode, Self.names[event.keyCode] ?? event.charactersIgnoringModifiers?.uppercased() ?? "Key \(event.keyCode)", event.modifierFlags)
     }
-
     var label: String {
-        let flags = NSEvent.ModifierFlags(rawValue: modifiers)
-        return (flags.contains(.control) ? "⌃" : "")
-            + (flags.contains(.option) ? "⌥" : "")
-            + (flags.contains(.shift) ? "⇧" : "")
-            + (flags.contains(.command) ? "⌘" : "") + key
+        let f = NSEvent.ModifierFlags(rawValue: modifiers)
+        return (f.contains(.control) ? "⌃" : "") + (f.contains(.option) ? "⌥" : "") + (f.contains(.shift) ? "⇧" : "") + (f.contains(.command) ? "⌘" : "") + key
     }
-
-    func matches(_ event: NSEvent) -> Bool {
-        keyCode == event.keyCode && modifiers == event.modifierFlags.intersection(Self.modifierMask).rawValue
-    }
-
-    func sameKey(as other: KeyShortcut) -> Bool {
-        keyCode == other.keyCode && modifiers == other.modifiers
-    }
+    func matches(_ e: NSEvent) -> Bool { keyCode == e.keyCode && modifiers == e.modifierFlags.intersection(Self.modifierMask).rawValue }
+    func sameKey(as o: KeyShortcut) -> Bool { keyCode == o.keyCode && modifiers == o.modifiers }
 }
 
 final class AppPreferences: ObservableObject {
     static let shared = AppPreferences()
     private let defaults: UserDefaults
-
     @Published var cropPresets: [CropAspectRatio] { didSet { save(cropPresets, key: "cropPresets") } }
     @Published var shortcuts: [String: [KeyShortcut]] { didSet { save(shortcuts, key: "shortcuts") } }
 
     init(defaults: UserDefaults = AppIdentity.preferences) {
         self.defaults = defaults
-        let saved = defaults.data(forKey: "cropPresets")
-            .flatMap { try? JSONDecoder().decode([CropAspectRatio].self, from: $0) }
+        let saved = defaults.data(forKey: "cropPresets").flatMap { try? JSONDecoder().decode([CropAspectRatio].self, from: $0) }
         var presets: [CropAspectRatio] = []
-        for preset in saved ?? CropAspectRatio.allCases {
-            if (preset == .original || preset == .free || (preset.ratio?.isFinite == true && preset.ratio! > 0)),
-               !presets.contains(preset) { presets.append(preset) }
+        for p in saved ?? CropAspectRatio.allCases where (p == .original || p == .free || (p.ratio?.isFinite == true && p.ratio! > 0)) && !presets.contains(p) {
+            presets.append(p)
         }
         if !presets.contains(.original) { presets.insert(.original, at: 0) }
         if !presets.contains(.free) { presets.append(.free) }
         cropPresets = presets
-        shortcuts = defaults.data(forKey: "shortcuts")
-            .flatMap { try? JSONDecoder().decode([String: [KeyShortcut]].self, from: $0) } ?? [:]
+        shortcuts = defaults.data(forKey: "shortcuts").flatMap { try? JSONDecoder().decode([String: [KeyShortcut]].self, from: $0) } ?? [:]
     }
 
     var digitPresets: [CropAspectRatio] { Array(cropPresets.filter { $0 != .free }.prefix(9)) }
-
     func bindings(for action: ShortcutAction) -> [KeyShortcut] { shortcuts[action.rawValue] ?? action.defaults }
     func matches(_ action: ShortcutAction, _ event: NSEvent) -> Bool { bindings(for: action).contains { $0.matches(event) } }
     func hint(_ action: ShortcutAction) -> String { bindings(for: action).map(\.label).joined(separator: " / ") }
 
     func assign(_ shortcut: KeyShortcut, to action: ShortcutAction, index: Int) -> String? {
-        // These belong to the standard app menu and must remain available.
-        let reserved = [KeyShortcut(43, ",", .command), KeyShortcut(12, "Q", .command),
-                        KeyShortcut(13, "W", .command), KeyShortcut(4, "H", .command),
-                        KeyShortcut(4, "H", [.command, .option])]
+        let reserved = [KeyShortcut(43, ",", .command), KeyShortcut(12, "Q", .command), KeyShortcut(13, "W", .command),
+                        KeyShortcut(4, "H", .command), KeyShortcut(4, "H", [.command, .option])]
         if reserved.contains(where: { $0.sameKey(as: shortcut) }) || (shortcut.keyCode == 53 && action.contexts != ["Crop"]) {
             return "That shortcut is reserved for macOS window or app commands."
         }
         for other in ShortcutAction.allCases where !other.contexts.isDisjoint(with: action.contexts) {
-            for (bindingIndex, binding) in bindings(for: other).enumerated() {
-                if other == action && bindingIndex == index { continue }
-                if binding.sameKey(as: shortcut) { return "Already used by \(other.title). Clear that binding first." }
+            for (i, b) in bindings(for: other).enumerated() where !(other == action && i == index) && b.sameKey(as: shortcut) {
+                return "Already used by \(other.title). Clear that binding first."
             }
         }
-        var bindings = bindings(for: action)
-        if bindings.indices.contains(index) { bindings[index] = shortcut } else { bindings.append(shortcut) }
-        shortcuts[action.rawValue] = bindings
+        var list = bindings(for: action)
+        if list.indices.contains(index) { list[index] = shortcut } else { list.append(shortcut) }
+        shortcuts[action.rawValue] = list
         return nil
     }
 
     func removeBinding(_ action: ShortcutAction, index: Int) {
-        var bindings = bindings(for: action)
-        guard bindings.indices.contains(index) else { return }
-        bindings.remove(at: index)
-        shortcuts[action.rawValue] = bindings
+        var list = bindings(for: action)
+        guard list.indices.contains(index) else { return }
+        list.remove(at: index); shortcuts[action.rawValue] = list
     }
 
-    func reset() {
-        cropPresets = CropAspectRatio.allCases
-        shortcuts = [:]
-    }
+    func reset() { cropPresets = CropAspectRatio.allCases; shortcuts = [:] }
 
     func restoreBindings(for action: ShortcutAction) -> String? {
         for other in ShortcutAction.allCases where other != action && !other.contexts.isDisjoint(with: action.contexts) {
-            if action.defaults.contains(where: { candidate in bindings(for: other).contains { $0.sameKey(as: candidate) } }) {
+            if action.defaults.contains(where: { c in bindings(for: other).contains { $0.sameKey(as: c) } }) {
                 return "A default shortcut is already used by \(other.title). Clear that binding first."
             }
         }

@@ -1,246 +1,206 @@
 import AppKit
+import Combine
 import SwiftUI
 
 private let stripGap: CGFloat = 8
 
-struct ThumbnailStripView: View {
-    @ObservedObject var appState: AppState
-
-    var body: some View {
-        ThumbnailStripTable(
-            items: appState.items,
-            currentID: appState.currentItem?.id,
-            decisions: appState.decisions,
-            cropRects: appState.cropRects,
-            onSelect: { appState.jumpTo($0) },
-            onDelete: { appState.removeVirtualCopy($0) }
-        )
-        .padding(stripGap)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.opacity(0.2))
-    }
-}
-
-/// AppKit owns row placement and scrolling. SwiftUI's LazyVStack could loop
-/// indefinitely placing variable-height rows during animated scrollTo calls.
-struct ThumbnailStripTable: NSViewRepresentable {
-    let items: [ImageItem]
-    let currentID: UUID?
-    let decisions: [UUID: Decision]
-    let cropRects: [UUID: NormalizedRect]
-    let onSelect: (ImageItem) -> Void
-    let onDelete: (ImageItem) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let table = NSTableView()
-        table.headerView = nil
-        table.backgroundColor = .clear
-        table.selectionHighlightStyle = .none
-        table.focusRingType = .none
-        table.intercellSpacing = NSSize(width: 0, height: stripGap)
-        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        table.autoresizingMask = [.width]
-        table.usesAutomaticRowHeights = false
-        table.allowsEmptySelection = true
-        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("thumbnail"))
-        column.minWidth = 1
-        column.resizingMask = .autoresizingMask
-        table.addTableColumn(column)
-        table.delegate = context.coordinator
-        table.dataSource = context.coordinator
-
-        let scroll = NSScrollView()
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.scrollerStyle = .overlay
-        scroll.documentView = table
-        context.coordinator.table = table
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        context.coordinator.update(self)
-    }
+struct ThumbnailStripView: NSViewRepresentable {
+    let appState: AppState
+    func makeCoordinator() -> Coordinator { Coordinator(appState: appState) }
+    func makeNSView(context: Context) -> NSView { context.coordinator.buildView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
 
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-        weak var table: NSTableView?
-        private var content: ThumbnailStripTable?
+        let appState: AppState
+        private let table = NSTableView()
+        private let counterLabel = NSTextField(labelWithString: "")
+        private let statsLabel = NSTextField(labelWithString: "")
         private var pendingRatios: Set<URL> = []
         private var updating = false
-        private var lastScrolledID: UUID?
+        private var lastIndex: Int?
+        private var subs: Set<AnyCancellable> = []
 
-        func update(_ content: ThumbnailStripTable) {
-            guard let table else { return }
-            let itemsChanged = self.content?.items != content.items
-            let cropsChanged = self.content?.cropRects != content.cropRects
-            self.content = content
-            updating = true
-            defer { updating = false }
-            if itemsChanged {
-                table.reloadData()
-            } else if cropsChanged {
-                table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: content.items.indices))
-            }
-            if let index = content.items.firstIndex(where: { $0.id == content.currentID }) {
-                table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-                if lastScrolledID != content.currentID || itemsChanged {
-                    // No animation or SwiftUI layout transaction to overlap
-                    // with the next key repeat or an arriving thumbnail.
-                    table.scrollRowToVisible(index)
-                    lastScrolledID = content.currentID
+        init(appState: AppState) { self.appState = appState }
+
+        func buildView() -> NSView {
+            let root = StripContainerView()
+            root.material = .hudWindow; root.blendingMode = .behindWindow; root.state = .active
+            root.wantsLayer = true; root.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.38).cgColor
+            counterLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+            counterLabel.textColor = NSColor.white.withAlphaComponent(0.9); counterLabel.alignment = .center
+            statsLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium); statsLabel.alignment = .center
+
+            table.headerView = nil; table.backgroundColor = .clear; table.selectionHighlightStyle = .none
+            table.focusRingType = .none; table.intercellSpacing = NSSize(width: 0, height: stripGap)
+            table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle; table.autoresizingMask = [.width]
+            table.usesAutomaticRowHeights = false; table.allowsEmptySelection = true
+            let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("thumb"))
+            col.minWidth = 1; col.resizingMask = .autoresizingMask
+            table.addTableColumn(col); table.delegate = self; table.dataSource = self
+
+            let scroll = NSScrollView()
+            scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.scrollerStyle = .overlay; scroll.documentView = table
+            root.setup(counter: counterLabel, stats: statsLabel, scroll: scroll)
+
+            appState.$currentIndex.sink { [weak self] in self?.syncSelection(to: $0) }.store(in: &subs)
+            appState.$items.sink { [weak self] _ in DispatchQueue.main.async { self?.syncAll() } }.store(in: &subs)
+            appState.$decisions.sink { [weak self] _ in DispatchQueue.main.async { self?.updateHeader(); self?.refreshVisible() } }.store(in: &subs)
+            appState.$cropRects.sink { [weak self] _ in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: self.appState.items.indices))
+                    self.refreshVisible()
                 }
-            } else {
-                table.deselectAll(nil)
-                lastScrolledID = nil
-            }
-            refreshVisibleRows()
+            }.store(in: &subs)
+            syncAll()
+            return root
         }
 
-        func numberOfRows(in tableView: NSTableView) -> Int {
-            content?.items.count ?? 0
+        private func syncAll() {
+            updating = true; table.reloadData()
+            let idx = appState.items.indices.contains(appState.currentIndex) ? appState.currentIndex : nil
+            if let idx { table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false); table.scrollRowToVisible(idx) }
+            else { table.deselectAll(nil) }
+            lastIndex = idx; updating = false
+            updateHeader(); refreshVisible()
         }
 
-        func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            guard let content, content.items.indices.contains(row) else { return 90 }
-            let item = content.items[row]
-            let ratio = ThumbnailCache.shared.cachedAspectRatio(for: item.url)
+        private func syncSelection(to newIndex: Int) {
+            let valid = appState.items.indices.contains(newIndex) ? newIndex : nil
+            let prev = lastIndex; lastIndex = valid; updating = true
+            if let valid {
+                if table.selectedRow != valid { table.selectRowIndexes(IndexSet(integer: valid), byExtendingSelection: false) }
+                if prev != valid { table.scrollRowToVisible(valid) }
+            } else { table.deselectAll(nil) }
+            updating = false; updateHeader(index: newIndex)
+            if let prev, prev != valid { refreshRow(prev, current: valid) }
+            if let valid { refreshRow(valid, current: valid) }
+        }
+
+        private func updateHeader(index: Int? = nil) {
+            let total = appState.items.count
+            counterLabel.stringValue = "\(min((index ?? appState.currentIndex) + 1, total)) / \(total)"
+            let s = NSMutableAttributedString(string: "✓ \(appState.pickCount)", attributes: [.foregroundColor: NSColor.systemGreen])
+            s.append(NSAttributedString(string: "   ✕ \(appState.rejectCount)", attributes: [.foregroundColor: NSColor.systemRed.withAlphaComponent(0.9)]))
+            statsLabel.attributedStringValue = s
+        }
+
+        func numberOfRows(in tv: NSTableView) -> Int { appState.items.count }
+
+        func tableView(_ tv: NSTableView, heightOfRow row: Int) -> CGFloat {
+            guard appState.items.indices.contains(row) else { return 90 }
+            let item = appState.items[row], ratio = ThumbnailCache.shared.cachedAspectRatio(for: item.url)
             if ratio == nil, pendingRatios.insert(item.url).inserted {
                 ThumbnailCache.shared.aspectRatio(for: item.url) { [weak self] _ in
-                    guard let self, let table = self.table, let content = self.content else { return }
+                    guard let self else { return }
                     self.pendingRatios.remove(item.url)
-                    let rows = IndexSet(content.items.indices.filter { content.items[$0].url == item.url })
-                    table.noteHeightOfRows(withIndexesChanged: rows)
+                    self.table.noteHeightOfRows(withIndexesChanged: IndexSet(self.appState.items.indices.filter { self.appState.items[$0].url == item.url }))
                 }
             }
             var aspect = ratio ?? 4.0 / 3.0
-            if let crop = content.cropRects[item.id], crop.width > 0, crop.height > 0 {
-                aspect *= crop.width / crop.height
-            }
-            let width = tableView.tableColumns.first?.width ?? 124
-            return max(1, width / aspect)
+            if let c = appState.cropRects[item.id], c.width > 0, c.height > 0 { aspect *= c.width / c.height }
+            return max(1, (tv.tableColumns.first?.width ?? 124) / aspect)
         }
 
-        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-            guard let content, content.items.indices.contains(row) else { return nil }
-            let identifier = NSUserInterfaceItemIdentifier("thumbnailCell")
-            let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? ThumbnailStripCell
-                ?? ThumbnailStripCell(frame: .zero)
-            cell.identifier = identifier
-            configure(cell, at: row)
+        func tableView(_ tv: NSTableView, viewFor col: NSTableColumn?, row: Int) -> NSView? {
+            guard appState.items.indices.contains(row) else { return nil }
+            let id = NSUserInterfaceItemIdentifier("thumbCell")
+            let cell = tv.makeView(withIdentifier: id, owner: self) as? ThumbnailStripCell ?? ThumbnailStripCell(frame: .zero)
+            cell.identifier = id; configure(cell, at: row, current: lastIndex)
             return cell
         }
 
-        func tableViewSelectionDidChange(_ notification: Notification) {
-            guard !updating, let table, let content,
-                  content.items.indices.contains(table.selectedRow) else { return }
-            content.onSelect(content.items[table.selectedRow])
+        func tableViewSelectionDidChange(_ n: Notification) {
+            guard !updating, appState.items.indices.contains(table.selectedRow) else { return }
+            appState.jumpTo(appState.items[table.selectedRow])
+        }
+        func tableViewColumnDidResize(_ n: Notification) {
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: appState.items.indices))
         }
 
-        func tableViewColumnDidResize(_ notification: Notification) {
-            guard let table, let content else { return }
-            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: content.items.indices))
+        private func refreshRow(_ row: Int, current: Int?) {
+            if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? ThumbnailStripCell { configure(cell, at: row, current: current) }
         }
-
-        private func refreshVisibleRows() {
-            guard let table else { return }
-            let rows = table.rows(in: table.visibleRect)
-            guard rows.location != NSNotFound, rows.length > 0 else { return }
-            for row in rows.location..<NSMaxRange(rows) {
-                if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? ThumbnailStripCell {
-                    configure(cell, at: row)
-                }
-            }
+        private func refreshVisible() {
+            let r = table.rows(in: table.visibleRect)
+            guard r.location != NSNotFound, r.length > 0 else { return }
+            for row in r.location..<NSMaxRange(r) { refreshRow(row, current: lastIndex) }
         }
-
-        private func configure(_ cell: ThumbnailStripCell, at row: Int) {
-            guard let content, content.items.indices.contains(row) else { return }
-            let item = content.items[row]
-            cell.configure(item: item, isCurrent: item.id == content.currentID,
-                           decision: content.decisions[item.id], cropRect: content.cropRects[item.id],
-                           onDelete: { content.onDelete(item) })
+        private func configure(_ cell: ThumbnailStripCell, at row: Int, current: Int?) {
+            guard appState.items.indices.contains(row) else { return }
+            let item = appState.items[row]
+            cell.configure(item: item, isCurrent: row == current, decision: appState.decisions[item.id],
+                           cropRect: appState.cropRects[item.id]) { [weak self] in self?.appState.removeVirtualCopy(item) }
         }
     }
 }
 
-/// Only visible cells load thumbnails. A request token also protects reused
-/// cells and virtual copies sharing the same source URL from stale callbacks.
-final class ThumbnailStripCell: NSTableCellView {
-    private let thumbnail = NSImageView()
-    private let decisionBadge = NSImageView()
-    private let cropBadge = NSImageView()
-    private let deleteButton = NSButton()
-    private var itemID: UUID?
-    private var cropRect: NormalizedRect?
-    private var requestID = UUID()
-    private var onDelete: (() -> Void)?
+private final class StripContainerView: NSVisualEffectView {
+    private var counter, stats, scroll: NSView?
+    private let headerBg = NSView(), divider = NSView(), rightBorder = NSView()
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = 4
-        layer?.masksToBounds = true
-        layer?.backgroundColor = NSColor(white: 0.25, alpha: 1).cgColor
-        thumbnail.imageScaling = .scaleAxesIndependently
-        thumbnail.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(thumbnail)
-        for badge in [decisionBadge, cropBadge] {
-            badge.translatesAutoresizingMaskIntoConstraints = false
-            badge.imageScaling = .scaleProportionallyUpOrDown
-            addSubview(badge)
-        }
-        cropBadge.image = NSImage(systemSymbolName: "crop", accessibilityDescription: "Cropped")
-        cropBadge.contentTintColor = .white
-        deleteButton.isBordered = false
-        deleteButton.image = NSImage(systemSymbolName: "trash.circle.fill", accessibilityDescription: "Delete crop")
-        deleteButton.contentTintColor = .white
-        deleteButton.target = self
-        deleteButton.action = #selector(deleteTapped)
-        deleteButton.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(deleteButton)
-        NSLayoutConstraint.activate([
-            thumbnail.leadingAnchor.constraint(equalTo: leadingAnchor),
-            thumbnail.trailingAnchor.constraint(equalTo: trailingAnchor),
-            thumbnail.topAnchor.constraint(equalTo: topAnchor),
-            thumbnail.bottomAnchor.constraint(equalTo: bottomAnchor),
-            decisionBadge.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            decisionBadge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            decisionBadge.widthAnchor.constraint(equalToConstant: 16),
-            decisionBadge.heightAnchor.constraint(equalToConstant: 16),
-            cropBadge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            cropBadge.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            cropBadge.widthAnchor.constraint(equalToConstant: 16),
-            cropBadge.heightAnchor.constraint(equalToConstant: 16),
-            deleteButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            deleteButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            deleteButton.widthAnchor.constraint(equalToConstant: 18),
-            deleteButton.heightAnchor.constraint(equalToConstant: 18),
-        ])
+    func setup(counter: NSView, stats: NSView, scroll: NSView) {
+        self.counter = counter; self.stats = stats; self.scroll = scroll
+        headerBg.wantsLayer = true; headerBg.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.2).cgColor
+        divider.wantsLayer = true; divider.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.1).cgColor
+        rightBorder.wantsLayer = true; rightBorder.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.12).cgColor
+        for v in [headerBg, counter, stats, divider, scroll, rightBorder] { addSubview(v) }
     }
 
+    override func layout() {
+        super.layout()
+        let w = bounds.width, h = bounds.height, hh: CGFloat = 46
+        headerBg.frame = CGRect(x: 0, y: h - hh, width: w, height: hh)
+        counter?.frame = CGRect(x: 6, y: h - 22, width: w - 12, height: 15)
+        stats?.frame = CGRect(x: 6, y: h - 40, width: w - 12, height: 15)
+        divider.frame = CGRect(x: 0, y: h - hh, width: w, height: 0.5)
+        scroll?.frame = CGRect(x: stripGap, y: stripGap, width: max(0, w - 2 * stripGap), height: max(0, h - hh - 2 * stripGap))
+        rightBorder.frame = CGRect(x: w - 0.5, y: 0, width: 0.5, height: h)
+    }
+}
+
+final class ThumbnailStripCell: NSTableCellView {
+    private let thumb = NSImageView()
+    private let decisionBadge = BadgeUI.badgeView()
+    private let cropBadge = BadgeUI.badgeView(image: BadgeUI.cropIcon, symbolSize: 9)
+    private lazy var deleteButton = BadgeUI.deleteButton(target: self, action: #selector(deleteTapped))
+    private var itemID: UUID?, cropRect: NormalizedRect?, requestID = UUID(), onDelete: (() -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true; layer?.cornerRadius = 6; layer?.cornerCurve = .continuous; layer?.masksToBounds = true
+        layer?.backgroundColor = NSColor(white: 0.16, alpha: 1).cgColor
+        thumb.imageScaling = .scaleAxesIndependently
+        for v: NSView in [thumb, decisionBadge, cropBadge, deleteButton] { addSubview(v) }
+    }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func layout() {
+        super.layout()
+        thumb.frame = bounds
+        decisionBadge.frame = CGRect(x: bounds.width - 22, y: bounds.height - 22, width: 18, height: 18)
+        cropBadge.frame = CGRect(x: 4, y: 4, width: 18, height: 18)
+        deleteButton.frame = CGRect(x: bounds.width - 22, y: 4, width: 18, height: 18)
+    }
+
     func configure(item: ImageItem, isCurrent: Bool, decision: Decision?, cropRect: NormalizedRect?, onDelete: @escaping () -> Void) {
-        layer?.borderColor = NSColor.controlAccentColor.cgColor
-        layer?.borderWidth = isCurrent ? 3 : 0
-        toolTip = item.displayName
-        decisionBadge.isHidden = decision == nil
-        decisionBadge.image = NSImage(systemSymbolName: decision == .pick ? "checkmark.circle.fill" : "xmark.circle.fill",
-                                     accessibilityDescription: decision == .pick ? "Pick" : "Reject")
-        decisionBadge.contentTintColor = decision == .pick ? .systemGreen : .systemRed
-        cropBadge.isHidden = !item.isVirtualCopy
-        deleteButton.isHidden = !item.isVirtualCopy
-        self.onDelete = onDelete
+        layer?.borderColor = (isCurrent ? NSColor.controlAccentColor : NSColor.white.withAlphaComponent(0.1)).cgColor
+        layer?.borderWidth = isCurrent ? 2.5 : 0.5
+        thumb.alphaValue = (decision == .reject && !isCurrent) ? 0.45 : 1
+        toolTip = item.displayName; decisionBadge.isHidden = decision == nil
+        if let decision {
+            decisionBadge.image = decision == .pick ? BadgeUI.pickIcon : BadgeUI.rejectIcon
+            decisionBadge.contentTintColor = decision == .pick ? .systemGreen : .systemRed
+        }
+        cropBadge.isHidden = !item.isVirtualCopy; deleteButton.isHidden = !item.isVirtualCopy; self.onDelete = onDelete
         guard itemID != item.id || self.cropRect != cropRect else { return }
-        itemID = item.id
-        self.cropRect = cropRect
-        let token = UUID()
-        requestID = token
-        thumbnail.image = nil
-        ThumbnailCache.shared.thumbnail(for: item.url) { [weak self] image in
+        itemID = item.id; self.cropRect = cropRect
+        let token = UUID(); requestID = token
+        if let cached = ThumbnailCache.shared.cachedThumbnail(for: item.url) { thumb.image = cached.cropped(to: cropRect); return }
+        thumb.image = nil
+        ThumbnailCache.shared.thumbnail(for: item.url) { [weak self] img in
             guard let self, self.requestID == token else { return }
-            self.thumbnail.image = image?.cropped(to: cropRect)
+            self.thumb.image = img?.cropped(to: cropRect)
         }
     }
 

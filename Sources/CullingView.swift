@@ -1,14 +1,35 @@
-import SwiftUI
 import AppKit
+import SwiftUI
+
+struct RootView: View {
+    @ObservedObject var appState: AppState
+
+    var body: some View {
+        Group {
+            if appState.phase == .culling { CullingView(appState: appState).ignoresSafeArea() }
+            else { ReviewView(appState: appState) }
+        }
+        .onAppear { prefetch() }
+        .onChange(of: appState.currentIndex) { _, _ in prefetch() }
+        .onChange(of: appState.items) { _, _ in prefetch() }
+        .onChange(of: appState.phase) { _, _ in prefetch() }
+        .onDisappear { ThumbnailCache.shared.cancelPrefetching() }
+    }
+
+    private func prefetch() {
+        if appState.phase == .culling { ThumbnailCache.shared.prefetch(items: appState.items, currentIndex: appState.currentIndex) }
+        else { ThumbnailCache.shared.cancelPrefetching() }
+    }
+}
 
 struct CullingView: View {
     @ObservedObject var appState: AppState
-    @ObservedObject private var preferences = AppPreferences.shared
+    @ObservedObject private var prefs = AppPreferences.shared
     @StateObject private var cropSession = CropSession()
     @State private var keyMonitor: KeyMonitor?
-    @State private var imageProperties: ImageProperties?
-    @State private var propertiesFlashID = UUID()
-    private static let spaceKeyCode: UInt16 = 49
+    @State private var props: ImageProperties?
+    @State private var propsID = UUID()
+    private static let spaceKey: UInt16 = 49
 
     var body: some View {
         ZStack {
@@ -16,263 +37,217 @@ struct CullingView: View {
                 item: appState.currentItem,
                 pinnedSize: appState.isCropping ? cropSession.pinnedImageSize : nil,
                 cropRect: appState.isCropping ? nil : appState.currentItem.flatMap { appState.cropRects[$0.id] },
-                zoomedSize: appState.isCropping ? nil : appState.cullingImageSize,
-                zoomOffset: appState.isCropping ? .zero : appState.cullingImageOffset
+                transform: appState.transform
             )
-            if appState.isCropping {
-                CropOverlayView(session: cropSession, onCommit: commitCrop, onCancel: cancelCrop)
-            }
+            if appState.isCropping { CropOverlayView(session: cropSession) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .top) {
-            if appState.isCropping {
-                cropToolbar
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if appState.isCropping {
-                cropHint
-            }
-        }
+        .overlay(alignment: .top) { if appState.isCropping { cropToolbar } }
+        .overlay(alignment: .bottom) { if appState.isCropping { cropHint } }
         .overlay(alignment: .bottomTrailing) {
             ZStack {
-                if let imageProperties {
-                    ImagePropertiesView(properties: imageProperties)
-                        .transition(.opacity)
+                if let props {
+                    ImagePropertiesView(properties: props)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)))
                 }
-            }
-            // Keep the popup fade out of the image's layout transaction:
-            // navigation can dismiss it and resize the canvas together.
-            .animation(.easeInOut(duration: 0.15), value: imageProperties != nil)
+            }.animation(.easeOut(duration: 0.16), value: props != nil)
         }
-        .task(id: propertiesFlashID) {
-            guard imageProperties != nil else { return }
-            do {
-                try await Task.sleep(for: .seconds(3))
-            } catch {
-                return
-            }
-            imageProperties = nil
+        .task(id: propsID) {
+            guard props != nil else { return }
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { props = nil }
         }
-        .onChange(of: appState.currentItem?.id) { _, _ in
-            dismissImageProperties()
-        }
-        .onChange(of: appState.isCropping) { _, _ in
-            dismissImageProperties()
-        }
+        .onChange(of: appState.currentItem?.id) { _, _ in dismissProps() }
+        .onChange(of: appState.isCropping) { _, _ in dismissProps() }
         .onAppear {
             keyMonitor = KeyMonitor(
-                handler: { [appState] event in
-                    handleKeyDown(event, appState: appState)
-                },
-                keyUpHandler: { [appState] event in
-                    handleKeyUp(event, appState: appState)
+                handler: { [appState] in handleKeyDown($0, appState: appState) },
+                keyUpHandler: { [appState] in
+                    guard $0.keyCode == Self.spaceKey else { return false }
+                    cropSession.isSpaceHeld = false; return appState.isCropping
                 }
             )
         }
-        .onDisappear {
-            dismissImageProperties()
-            keyMonitor?.stop()
-            keyMonitor = nil
-        }
+        .onDisappear { dismissProps(); keyMonitor?.stop(); keyMonitor = nil }
     }
 
-    // MARK: Crop toolbar
-
-    /// Behaves like a real menu bar: floats above the crop overlay so its
-    /// one real control (the ratio menu) stays clickable, but the rest of
-    /// the strip lets clicks/drags fall through to the crop overlay behind
-    /// it — so a crop selection can be started from the very top edge of
-    /// the screen without needing to start inside the image first.
     private var cropToolbar: some View {
-        HStack(spacing: 12) {
-            Menu {
-                ForEach(preferences.cropPresets, id: \.self) { ratio in
-                    Button {
-                        cropSession.setAspectRatio(ratio)
-                    } label: {
-                        if ratio == cropSession.aspectRatio {
-                            Label(ratio.label, systemImage: "checkmark")
-                        } else {
-                            Text(ratio.label)
+        HStack {
+            Spacer()
+            HStack(spacing: 10) {
+                Menu {
+                    ForEach(prefs.cropPresets, id: \.self) { r in
+                        Button { cropSession.setAspectRatio(r) } label: {
+                            if r == cropSession.aspectRatio { Label(r.label, systemImage: "checkmark") } else { Text(r.label) }
                         }
                     }
-                }
-            } label: {
-                Label(cropSession.aspectRatio.label, systemImage: "aspectratio")
-                    .font(.system(size: 12, weight: .medium))
+                } label: {
+                    Label(cropSession.aspectRatio.label, systemImage: "aspectratio").font(.system(size: 12, weight: .medium)).foregroundStyle(.white)
+                }.menuStyle(.borderlessButton).fixedSize()
+                Rectangle().fill(.white.opacity(0.18)).frame(width: 1, height: 14)
+                Button("Cancel") { finishCrop() }.buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.75))
+                Button("Crop") { commitCrop() }.buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                    .padding(.horizontal, 10).padding(.vertical, 4).background(Color.accentColor, in: Capsule())
             }
-            .buttonStyle(.accessoryBar)
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .allowsHitTesting(true)
-
-            Spacer(minLength: 12)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .allowsHitTesting(false)
+            .padding(.horizontal, 14).padding(.vertical, 7)
+            .background(.ultraThinMaterial.opacity(0.92), in: Capsule()).background(Color.black.opacity(0.55), in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.75))
+            .shadow(color: .black.opacity(0.35), radius: 12, y: 4).allowsHitTesting(true)
+            Spacer()
+        }.padding(.top, 14).allowsHitTesting(false)
     }
 
-    /// Purely informational, so it sits on the backdrop rather than the
-    /// toolbar — doesn't intercept clicks/drags either, same reasoning as
-    /// `cropToolbar`.
     private var cropHint: some View {
-        Text("\(preferences.hint(.nextRatio)) / \(preferences.hint(.previousRatio)) ratio  ·  hold Space to move  ·  \(preferences.hint(.confirmCrop)) confirm  ·  \(preferences.hint(.cancelCrop)) cancel")
-            .font(.caption)
-            .foregroundStyle(.white.opacity(0.7))
-            .padding(.bottom, 16)
-            .allowsHitTesting(false)
+        HStack(spacing: 12) {
+            ForEach([("\(prefs.hint(.nextRatio)) / \(prefs.hint(.previousRatio))", "ratio"), ("⌥ + drag", "center"),
+                     ("Space", "move"), (prefs.hint(.confirmCrop), "confirm"), (prefs.hint(.cancelCrop), "cancel")], id: \.1) { k, l in
+                HStack(spacing: 4) {
+                    Text(k).font(.system(size: 10.5, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.92))
+                    Text(l).font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.58))
+                }
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 6).background(Color.black.opacity(0.6), in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5)).padding(.bottom, 16).allowsHitTesting(false)
     }
 
-    // MARK: Crop actions
-
-    private func enterCropMode() {
-        guard let current = appState.currentItem else { return }
-        let imageAspect = ThumbnailCache.quickPixelSize(of: current.url).map { $0.width / $0.height } ?? 1
-        cropSession.begin(committedRect: appState.cropRects[current.id], imageAspect: imageAspect, availableSize: visibleFrame.size)
+    private func enterCrop() {
+        guard let cur = appState.currentItem else { return }
+        let px = ThumbnailCache.quickPixelSize(of: cur.url)
+        let screen = (NSApp.keyWindow?.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1400, height: 900)
+        cropSession.begin(committedRect: appState.cropRects[cur.id], imageAspect: px.map { $0.width / $0.height } ?? 1,
+                          availableSize: screen.size, sourcePixelSize: px)
         appState.isCropping = true
     }
 
-    /// A fresh crop on an original creates a new virtual copy rather than
-    /// mutating the original (so the source stays browsable uncropped); a
-    /// crop refined on an existing virtual copy just updates it in place,
-    /// so re-adjusting the same copy doesn't spawn a copy-of-a-copy chain.
-    /// An untouched Return (rect still the full image) on an original is a
-    /// no-op — no point in a duplicate identical to its source.
     private func commitCrop() {
-        defer { finishCropMode() }
-        guard let current = appState.currentItem, let rect = cropSession.rect else { return }
-        if current.isVirtualCopy {
-            appState.cropRects[current.id] = rect
-        } else if rect != .fullImage {
-            let copy = appState.insertVirtualCopy(of: current, cropRect: rect)
-            appState.jumpTo(copy)
-        }
+        defer { finishCrop() }
+        guard let cur = appState.currentItem, let rect = cropSession.rect else { return }
+        if cur.isVirtualCopy { appState.cropRects[cur.id] = rect }
+        else if rect != .fullImage { appState.jumpTo(appState.insertVirtualCopy(of: cur, cropRect: rect)) }
     }
 
-    private func cancelCrop() {
-        finishCropMode()
-    }
+    private func finishCrop() { cropSession.isSpaceHeld = false; appState.onExitCropWindow(); appState.isCropping = false }
+    private func dismissProps() { props = nil; propsID = UUID() }
 
-    private func finishCropMode() {
-        cropSession.isSpaceHeld = false
-        // Restore the window while the image is still pinned to its crop
-        // size. Releasing the pin first lets it fill the screen-sized window
-        // before the deferred isCropping subscriber restores the frame.
-        exitCropWindowMode()
-        appState.isCropping = false
-    }
-
-    // MARK: Keyboard
-
-    private func dismissImageProperties() {
-        imageProperties = nil
-        propertiesFlashID = UUID()
-    }
-
-    private func handleKeyDown(_ event: NSEvent, appState: AppState) -> Bool {
-        if handleCropKeyDown(event, appState: appState) {
-            return true
-        }
-        if handleGlobalShortcuts(event, appState: appState) {
-            return true
-        }
-
-        if preferences.matches(.submit, event) {
-            appState.submit()
-            return true
-        }
-
-        if preferences.matches(.previous, event) {
-            appState.goToPrevious()
-            return true
-        }
-
-        if preferences.matches(.next, event) {
-            appState.goToNext()
-            return true
-        }
-
-        guard let current = appState.currentItem else { return false }
-        if preferences.matches(.info, event) {
-            imageProperties = ImageProperties(item: current, cropRect: appState.cropRects[current.id])
-            propertiesFlashID = UUID()
-            return true
-        }
-        if preferences.matches(.pick, event) {
-            appState.decide(current, .pick)
-            return true
-        }
-        if preferences.matches(.reject, event) {
-            appState.decide(current, .reject)
-            return true
-        }
+    private func handleKeyDown(_ e: NSEvent, appState: AppState) -> Bool {
+        if handleCropKey(e, appState: appState) || handleGlobalShortcuts(e, appState: appState) { return true }
+        if prefs.matches(.submit, e) { appState.submit(); return true }
+        if prefs.matches(.previous, e) { appState.goToPrevious(); return true }
+        if prefs.matches(.next, e) { appState.goToNext(); return true }
+        guard let cur = appState.currentItem else { return false }
+        if prefs.matches(.info, e) { props = ImageProperties(item: cur, cropRect: appState.cropRects[cur.id]); propsID = UUID(); return true }
+        if prefs.matches(.pick, e) { appState.decide(cur, .pick); return true }
+        if prefs.matches(.reject, e) { appState.decide(cur, .reject); return true }
         return false
     }
 
-    /// Checked before every other key handler in culling, so an active crop
-    /// swallows all input (Esc cancels the crop rather than triggering the
-    /// quit-confirmation, arrows/j/k/p/x can't silently abandon it, etc.).
-    private func handleCropKeyDown(_ event: NSEvent, appState: AppState) -> Bool {
-        if !appState.isCropping {
-            if preferences.matches(.crop, event) {
-                enterCropMode()
-                return true
-            }
-            return false
-        }
-
-        // Space isn't a modifier, so it needs its own held state for the
-        // overlay's move gesture. Reserve it in crop mode rather than letting
-        // a user-assigned crop shortcut share the key.
-        if event.keyCode == Self.spaceKeyCode {
-            cropSession.isSpaceHeld = true
+    private func handleCropKey(_ e: NSEvent, appState: AppState) -> Bool {
+        if !appState.isCropping { guard prefs.matches(.crop, e) else { return false }; enterCrop(); return true }
+        if e.keyCode == Self.spaceKey { cropSession.isSpaceHeld = true; return true }
+        if prefs.matches(.confirmCrop, e) { commitCrop(); return true }
+        if prefs.matches(.cancelCrop, e) { finishCrop(); return true }
+        if prefs.matches(.crop, e) { if !e.isARepeat { finishCrop() }; return true }
+        if prefs.matches(.nextRatio, e) { cropSession.cycleAspectRatio(forward: true, presets: prefs.cropPresets); return true }
+        if prefs.matches(.previousRatio, e) { cropSession.cycleAspectRatio(forward: false, presets: prefs.cropPresets); return true }
+        if prefs.matches(.freeRatio, e) { cropSession.setAspectRatio(.free); return true }
+        for a in ShortcutAction.ratioActions where prefs.matches(a, e) {
+            if let i = a.presetIndex, prefs.digitPresets.indices.contains(i) { cropSession.setAspectRatio(prefs.digitPresets[i]) }
             return true
-        }
-        if preferences.matches(.confirmCrop, event) {
-            commitCrop()
-            return true
-        }
-        if preferences.matches(.cancelCrop, event) {
-            cancelCrop()
-            return true
-        }
-        if preferences.matches(.crop, event) {
-            if !event.isARepeat {
-                cancelCrop()
-            }
-            return true
-        }
-        if preferences.matches(.nextRatio, event) {
-            cropSession.cycleAspectRatio(forward: true, presets: preferences.cropPresets)
-            return true
-        }
-        if preferences.matches(.previousRatio, event) {
-            cropSession.cycleAspectRatio(forward: false, presets: preferences.cropPresets)
-            return true
-        }
-        if preferences.matches(.freeRatio, event) {
-            cropSession.setAspectRatio(.free)
-            return true
-        }
-        for action in ShortcutAction.allCases {
-            if let index = action.presetIndex, preferences.matches(action, event) {
-                if preferences.digitPresets.indices.contains(index) {
-                    cropSession.setAspectRatio(preferences.digitPresets[index])
-                }
-                return true
-            }
         }
         return true
     }
+}
 
-    /// Mirrors the Space key-down that arms the crop overlay's move gesture.
-    /// Clears the flag even outside crop mode, so a key-up arriving just
-    /// after commit/cancel can't leave it stuck on.
-    private func handleKeyUp(_ event: NSEvent, appState: AppState) -> Bool {
-        guard event.keyCode == Self.spaceKeyCode else { return false }
-        cropSession.isSpaceHeld = false
-        return appState.isCropping
+struct ImageViewerView: View {
+    let item: ImageItem?
+    var pinnedSize: CGSize?
+    var cropRect: NormalizedRect?
+    @ObservedObject var transform: CanvasTransform = .inert
+    var imageCache: ThumbnailCache = .shared
+    @State private var image: NSImage?
+    @State private var loadID = UUID()
+
+    var body: some View {
+        let zoomed = pinnedSize == nil ? transform.imageSize : nil, offset = pinnedSize == nil ? transform.offset : .zero
+        GeometryReader { geo in
+            if let image {
+                Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                    .frame(width: zoomed?.width ?? geo.size.width, height: zoomed?.height ?? geo.size.height)
+                    .position(x: geo.size.width / 2 + offset.width, y: geo.size.height / 2 + offset.height)
+            } else { ProgressView().controlSize(.small).position(x: geo.size.width / 2, y: geo.size.height / 2) }
+        }
+        .frame(maxWidth: pinnedSize == nil ? .infinity : nil, maxHeight: pinnedSize == nil ? .infinity : nil)
+        .frame(width: pinnedSize?.width, height: pinnedSize?.height)
+        .clipped().contentShape(Rectangle())
+        .onAppear { load(item) }
+        .onChange(of: item) { _, newItem in load(newItem) }
+        .onChange(of: cropRect) { _, _ in load(item) }
+        .onDisappear { loadID = UUID() }
+    }
+
+    private func load(_ item: ImageItem?) {
+        let reqID = UUID(); loadID = reqID
+        guard let item else { image = nil; return }
+        let cropRect = self.cropRect
+        var sized = false
+        if var s = ThumbnailCache.quickPixelSize(of: item.url), s.width > 0, s.height > 0 {
+            if let cropRect, cropRect.width > 0, cropRect.height > 0 { s.width *= cropRect.width; s.height *= cropRect.height }
+            resizeCanvasWindow(toImageSize: s); sized = true
+        }
+        if let full = imageCache.cachedFullImage(for: item.url) {
+            let disp = full.cropped(to: cropRect); image = disp
+            if !sized, disp.size.width > 0, disp.size.height > 0 { resizeCanvasWindow(toImageSize: disp.size) }
+            return
+        }
+        image = imageCache.cachedThumbnail(for: item.url)?.cropped(to: cropRect)
+        var fullLoaded = false
+        imageCache.thumbnail(for: item.url) { loaded in guard loadID == reqID, !fullLoaded else { return }; image = loaded?.cropped(to: cropRect) }
+        imageCache.fullImage(for: item.url) { loaded in
+            guard loadID == reqID, let loaded else { return }
+            fullLoaded = true
+            let disp = loaded.cropped(to: cropRect); image = disp
+            if !sized, disp.size.width > 0, disp.size.height > 0 { resizeCanvasWindow(toImageSize: disp.size) }
+        }
+    }
+}
+
+private extension CanvasTransform { static let inert = CanvasTransform() }
+
+struct ImageProperties {
+    let name, dimensions, created, modified: String
+    init(item: ImageItem, cropRect: NormalizedRect?) {
+        name = item.displayName
+        let v = try? item.url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+        created = v?.creationDate?.formatted(date: .abbreviated, time: .standard) ?? "Unavailable"
+        modified = v?.contentModificationDate?.formatted(date: .abbreviated, time: .standard) ?? "Unavailable"
+        if let s = ThumbnailCache.quickPixelSize(of: item.url), s.width > 0, s.height > 0 {
+            let r = cropRect ?? .fullImage
+            let px = CGRect(x: r.x * s.width, y: (1 - r.y - r.height) * s.height, width: r.width * s.width, height: r.height * s.height)
+                .integral.intersection(CGRect(origin: .zero, size: s))
+            dimensions = "\(Int(px.width)) × \(Int(px.height)) px"
+        } else { dimensions = "Unavailable" }
+    }
+}
+
+struct ImagePropertiesView: View {
+    let properties: ImageProperties
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(properties.name).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white).lineLimit(2).truncationMode(.middle)
+            Divider().overlay(.white.opacity(0.14)).padding(.vertical, 1)
+            ForEach([("Size", properties.dimensions), ("Created", properties.created), ("Modified", properties.modified)], id: \.0) { k, v in
+                HStack(spacing: 8) {
+                    Text(k).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.white.opacity(0.55)).frame(width: 52, alignment: .leading)
+                    Text(v).font(.system(size: 11).monospacedDigit()).foregroundStyle(.white.opacity(0.92))
+                }
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 11)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(Color.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.15), lineWidth: 0.75))
+        .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+        .frame(maxWidth: 320, alignment: .trailing).padding(14).allowsHitTesting(false)
     }
 }
