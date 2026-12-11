@@ -48,9 +48,25 @@ enum AppStateTests {
                      "Picking a crop did not advance to the next image in culling")
         state.decide(originals[1], .reject)
         precondition(state.phase == .culling, "An undecided original was skipped")
+        precondition(state.exitCode == 2, "Incomplete cull must exit with code 2")
+        let incompleteJSON = try! JSONSerialization.jsonObject(with: state.jsonSummaryData()!) as! [String: Any]
+        precondition(incompleteJSON["completed"] as? Bool == false)
+        let incompleteCounts = incompleteJSON["counts"] as! [String: Int]
+        precondition(incompleteCounts == ["total": 3, "picked": 1, "rejected": 1, "undecided": 1])
+        let picksJSON = incompleteJSON["picks"] as! [[String: Any]]
+        precondition(picksJSON.count == 1 && picksJSON[0]["isVirtualCopy"] as? Bool == true
+                     && picksJSON[0]["sourcePath"] as? String == originals[0].url.path
+                     && picksJSON[0]["crop"] != nil)
+
         state.jumpTo(originals[0])
         state.decide(originals[0], .reject)
         precondition(state.phase == .review, "Finishing originals did not auto-advance to review")
-        print("Passed \(cases.count + 1) culling decision and crop transition cases")
+        precondition(state.exitCode == 0, "Completed cull must exit with code 0")
+        let completeJSON = try! JSONSerialization.jsonObject(with: state.jsonSummaryData()!) as! [String: Any]
+        precondition(completeJSON["completed"] as? Bool == true)
+        precondition((completeJSON["counts"] as! [String: Int]) == ["total": 3, "picked": 1, "rejected": 2, "undecided": 0])
+        state.returnToCulling()
+        precondition(state.exitCode == 0, "Returning to culling after reaching review should stay completed")
+        print("Passed \(cases.count + 2) culling decision, crop transition, exit code, and JSON summary cases")
     }
 }

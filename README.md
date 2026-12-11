@@ -44,6 +44,9 @@ Local builds also provide `build/kuller` for command-line use.
 | --- | --- |
 | `-h`, `--help` | Show help and exit |
 | `--version` | Show version and exit |
+| `--json` | Print a JSON summary of completion status, counts, picks, rejects, and undecided images to stdout on exit |
+
+Exit codes: `0` when culling completes (review screen reached), `1` on CLI/file errors, and `2` when quitting before reaching the review screen.
 
 ## Cropping
 

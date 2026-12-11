@@ -15,13 +15,15 @@ installMainMenu()
 
 let launchImages: [ImageItem]
 if arguments.isEmpty {
-    guard let images = chooseLaunchImages() else { exit(0) }
+    guard let images = chooseLaunchImages() else { exit(2) }
     launchImages = images
 } else {
     guard let cliResult else { exit(0) }
     launchImages = cliResult.images
+    delegate.outputJSON = cliResult.outputJSON
 }
 let appState = AppState(items: launchImages)
+delegate.appState = appState
 
 let visibleFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1400, height: 900)
 let defaultReviewSize = NSSize(width: 1100, height: 750)

@@ -7,7 +7,7 @@ enum AppPhase { case culling, review }
 
 @inline(__always) func clamp(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat { min(max(v, lo), hi) }
 
-struct NormalizedRect: Equatable {
+struct NormalizedRect: Equatable, Codable {
     var x, y, width, height: CGFloat
     static let fullImage = NormalizedRect(x: 0, y: 0, width: 1, height: 1)
 }

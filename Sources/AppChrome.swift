@@ -7,12 +7,15 @@ enum CLIError: Error, CustomStringConvertible {
     var description: String { switch self { case .message(let t): return t } }
 }
 
-struct CLIResult { let images: [ImageItem] }
+struct CLIResult {
+    let images: [ImageItem]
+    let outputJSON: Bool
+}
 
 enum CLI {
     static let version = kullerVersion
     static let usage = """
-    Usage: kuller [--help] [--version] <path> [path ...]
+    Usage: kuller [--help] [--version] [--json] <path> [path ...]
 
     Cull and pick images from one or more files or folders.
     Folders are scanned recursively for image files
@@ -21,6 +24,13 @@ enum CLI {
     Options:
       -h, --help              Show this help message and exit
       --version               Show version information and exit
+      --json                  Print a JSON summary of picks, rejects, and status on exit
+
+    Exit codes:
+      0                       Culling completed (review screen reached)
+      1                       Error (invalid arguments or no images found)
+      2                       Exited before reaching the review screen
+
     Keyboard shortcuts (in app):
       p          Pick the current image and advance
       x          Reject the current image and advance
@@ -38,13 +48,27 @@ enum CLI {
     """
 
     static func run(arguments: [String]) -> CLIResult? {
-        if arguments.isEmpty { fail(usage + "\n\nerror: no paths given\n") }
-        if arguments.contains("--help") || arguments.contains("-h") { print(usage); exit(0) }
-        if arguments.contains("--version") { print("kuller \(version)"); exit(0) }
+        var outputJSON = false
+        var paths: [String] = []
+        var parsingFlags = true
+        for arg in arguments {
+            if parsingFlags {
+                switch arg {
+                case "-h", "--help": print(usage); exit(0)
+                case "--version": print("kuller \(version)"); exit(0)
+                case "--json": outputJSON = true; continue
+                case "--": parsingFlags = false; continue
+                default:
+                    if arg.hasPrefix("-") { fail("error: unknown option: \(arg)\n\n\(usage)\n") }
+                }
+            }
+            paths.append(arg)
+        }
+        if paths.isEmpty { fail(usage + "\n\nerror: no paths given\n") }
         do {
-            let images = try ImageDiscovery.resolveImages(fromArguments: arguments)
+            let images = try ImageDiscovery.resolveImages(fromArguments: paths)
             if images.isEmpty { fail("error: no images found\n") }
-            return CLIResult(images: images)
+            return CLIResult(images: images, outputJSON: outputJSON)
         } catch { fail("error: \(error)\n") }
     }
 
@@ -69,8 +93,22 @@ func chooseLaunchImages() -> [ImageItem]? {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    var appState: AppState?
+    var outputJSON = false
+
     @objc func closeWindow(_ sender: Any?) { NSApp.keyWindow?.performClose(sender) }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        guard let appState else { return }
+        if outputJSON, let data = appState.jsonSummaryData() {
+            FileHandle.standardOutput.write(data)
+            FileHandle.standardOutput.write(Data("\n".utf8))
+            fflush(stdout)
+        }
+        let code = appState.exitCode
+        if code != 0 { exit(code) }
+    }
 }
 
 final class CanvasWindowDelegate: NSObject, NSWindowDelegate {

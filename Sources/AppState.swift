@@ -11,15 +11,18 @@ final class AppState: ObservableObject {
     @Published var items: [ImageItem] { didSet { itemsVersion &+= 1; invalidatePartition() } }
     @Published var decisions: [UUID: Decision] = [:] { didSet { decisionsVersion &+= 1; invalidatePartition() } }
     @Published var currentIndex = 0
-    @Published var phase: AppPhase = .culling
+    @Published var phase: AppPhase = .culling { didSet { if phase == .review { hasReachedReview = true } } }
     @Published var isCropping = false
     @Published var cropRects: [UUID: NormalizedRect] = [:] { didSet { cropsVersion &+= 1 } }
 
     let transform = CanvasTransform()
     var onExitCropWindow: () -> Void = {}
+    private(set) var hasReachedReview = false
     private(set) var itemsVersion = 0, decisionsVersion = 0, cropsVersion = 0, pickCount = 0, rejectCount = 0
     private var cachedPicks: [ImageItem]?
     private var cachedRejects: [ImageItem]?
+
+    var exitCode: Int32 { hasReachedReview ? 0 : 2 }
 
     init(items: [ImageItem]) { self.items = items }
     var currentItem: ImageItem? { items.indices.contains(currentIndex) ? items[currentIndex] : nil }
@@ -70,5 +73,42 @@ final class AppState: ObservableObject {
         CroppedImageRenderer.invalidate(itemID: item.id)
         if currentIndex > i { currentIndex -= 1 }
         else if currentIndex >= items.count { currentIndex = max(0, items.count - 1) }
+    }
+
+    func jsonSummaryData() -> Data? {
+        struct Entry: Encodable {
+            let path, name: String
+            let isVirtualCopy: Bool
+            let sourcePath: String?
+            let crop: NormalizedRect?
+        }
+        struct Counts: Encodable { let total, picked, rejected, undecided: Int }
+        struct Summary: Encodable {
+            let completed: Bool
+            let counts: Counts
+            let picks, rejects, undecided: [Entry]
+        }
+        func makeEntry(_ item: ImageItem) -> Entry {
+            let crop = cropRects[item.id]
+            let resolved = item.isVirtualCopy ? CroppedImageRenderer.resolvedURLSync(for: item, cropRects: cropRects) : item.url
+            return Entry(path: resolved.path, name: item.displayName, isVirtualCopy: item.isVirtualCopy,
+                         sourcePath: item.isVirtualCopy ? item.url.path : nil, crop: item.isVirtualCopy ? crop : nil)
+        }
+        var picked: [Entry] = [], rejected: [Entry] = [], pending: [Entry] = []
+        for item in items {
+            switch decisions[item.id] {
+            case .pick: picked.append(makeEntry(item))
+            case .reject: rejected.append(makeEntry(item))
+            case nil: pending.append(makeEntry(item))
+            }
+        }
+        let summary = Summary(
+            completed: hasReachedReview,
+            counts: Counts(total: items.count, picked: picked.count, rejected: rejected.count, undecided: pending.count),
+            picks: picked, rejects: rejected, undecided: pending
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return try? encoder.encode(summary)
     }
 }
